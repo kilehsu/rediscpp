@@ -1,6 +1,7 @@
 #include <array>
 #include <logging.hpp>
 #include <netinet/in.h>
+#include <protocol.hpp>
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -24,17 +25,9 @@ int main() {
         die("connect()");
     }
 
-    std::array<char, 6> msg{"hello"};
-    write(fd, msg.data(), msg.size());
-
-    std::array<char, 64> rbuf{};
-    ssize_t n = read(fd, rbuf.data(), sizeof(rbuf) - 1);
-
-    if (n < 0) {
-        die("read");
+    for (int i = 0; i < 5; i++) {
+        query(fd, "hello1");
     }
-
-    std::cout << "server says: " << rbuf.data() << std::endl;
 
     return 0;
 }

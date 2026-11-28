@@ -1,2 +1,2 @@
 add_executable(client client.cpp)
-target_link_libraries(client PRIVATE logging)
+target_link_libraries(client PRIVATE redis::common)

@@ -1,6 +1,7 @@
 #include <array>
 #include <logging.hpp>
 #include <netinet/in.h>
+#include <protocol.hpp>
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -55,7 +56,13 @@ int main() {
             continue;
         }
 
-        do_something(connfd);
+        while (true) {
+            std::int32_t err = one_request(connfd);
+            if (err) {
+                break;
+            }
+        }
+
         close(connfd);
     }
 
