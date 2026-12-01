@@ -1,4 +1,3 @@
-#include <array>
 #include <logging.hpp>
 #include <netinet/in.h>
 #include <protocol.hpp>
@@ -25,9 +24,29 @@ int main() {
         die("connect()");
     }
 
-    for (int i = 0; i < 5; i++) {
-        query(fd, "hello1");
+    // multiple pipelined requests
+    std::vector<std::string> query_list = {
+        "hello1",
+        "hello2",
+        "hello3",
+        // a large message requires multiple event loop iterations
+        std::string(K_MAX_MSG, 'z'),
+        "hello5",
+    };
+    for (const std::string& s : query_list) {
+        int32_t err = send_req(fd, (uint8_t*)s.data(), s.size());
+        if (err) {
+            goto L_DONE;
+        }
+    }
+    for (size_t i = 0; i < query_list.size(); ++i) {
+        int32_t err = read_res(fd);
+        if (err) {
+            goto L_DONE;
+        }
     }
 
+L_DONE:
+    close(fd);
     return 0;
 }

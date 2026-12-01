@@ -1,4 +1,5 @@
 #include <array>
+#include <event_loop.hpp>
 #include <logging.hpp>
 #include <netinet/in.h>
 #include <protocol.hpp>
@@ -46,25 +47,12 @@ int main() {
 
     rv = listen(fd, SOMAXCONN);
 
-    while (true) {
-        sockaddr_in client_addr{};
-        socklen_t addrlen = sizeof(client_addr);
-        int connfd =
-            accept(fd, reinterpret_cast<sockaddr*>(&client_addr), &addrlen);
-
-        if (connfd < 0) {
-            continue;
-        }
-
-        while (true) {
-            std::int32_t err = one_request(connfd);
-            if (err) {
-                break;
-            }
-        }
-
-        close(connfd);
+    if (rv < 0) {
+        die("listen()");
     }
+
+    fd_set_nb(fd);
+    loop(fd);
 
     return 0;
 }
