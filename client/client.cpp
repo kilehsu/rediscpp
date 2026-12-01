@@ -6,7 +6,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-int main() {
+int main(int argc, char** argv) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         die("socket()");
@@ -23,27 +23,17 @@ int main() {
     if (rv) {
         die("connect()");
     }
-
-    // multiple pipelined requests
-    std::vector<std::string> query_list = {
-        "hello1",
-        "hello2",
-        "hello3",
-        // a large message requires multiple event loop iterations
-        std::string(K_MAX_MSG, 'z'),
-        "hello5",
-    };
-    for (const std::string& s : query_list) {
-        int32_t err = send_req(fd, (uint8_t*)s.data(), s.size());
-        if (err) {
-            goto L_DONE;
-        }
+    std::vector<std::string> cmd;
+    for (int i = 1; i < argc; i++) {
+        cmd.push_back(argv[i]);
     }
-    for (size_t i = 0; i < query_list.size(); ++i) {
-        int32_t err = read_res(fd);
-        if (err) {
-            goto L_DONE;
-        }
+    std::int32_t err = send_req(fd, cmd);
+    if (err) {
+        goto L_DONE;
+    }
+    err = read_res(fd);
+    if (err) {
+        goto L_DONE;
     }
 
 L_DONE:

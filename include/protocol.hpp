@@ -4,18 +4,56 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
-#include <cstring>
-#include <string_view>
 #include <connection.hpp>
 #include <cstdint>
+#include <cstring>
 #include <logging.hpp>
+#include <map>
 #include <netinet/in.h>
+#include <parser.hpp>
+#include <string>
+#include <string_view>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <vector>
 
-inline constexpr std::size_t K_MAX_MSG = 32u << 20;
+inline constexpr std::size_t K_MAX_MSG = 4096;
+
+inline std::map<std::string, std::string> g_data;
+
+struct Response {
+    std::uint32_t status = 0;
+    std::vector<std::uint8_t> data;
+};
+
+enum ResponseCode : std::uint32_t { // Optional: specify underlying type
+                                    // (e.g.,
+                                    // uint32_t for network protocols)
+    RES_OK = 0,
+    RES_ERR = 1, // error
+    RES_NX = 2,  // key not found
+};
+
+inline void make_response(const Response& resp, std::vector<std::uint8_t>& out);
+
+inline void do_request(std::vector<std::string>& cmd, Response& out) {
+    if (cmd.size() == 2 && cmd[0] == "get") {
+        auto it = g_data.find(cmd[1]);
+        if (it == g_data.end()) {
+            out.status = ResponseCode::RES_NX;
+            return;
+        }
+        const std::string& val = it->second;
+        out.data.assign(val.begin(), val.end());
+    } else if (cmd.size() == 3 && cmd[0] == "set") {
+        g_data[cmd[1]].swap(cmd[2]);
+    } else if (cmd.size() == 2 && cmd[0] == "del") {
+        g_data.erase(cmd[1]);
+    } else {
+        out.status = ResponseCode::RES_ERR;
+    }
+}
 
 inline std::int32_t read_full(int fd, std::uint8_t* buf, std::size_t n) {
     while (n > 0) {
@@ -82,8 +120,14 @@ inline bool try_one_request(Conn* conn) {
                                   std::min<std::size_t>(len, 100))
               << '\n';
 
-    buf_append(conn->outgoing, reinterpret_cast<const std::uint8_t*>(&len), 4);
-    buf_append(conn->outgoing, request, len);
+    std::vector<std::string> cmd;
+    if (parse_req(request, len, cmd) < 0) {
+        conn->want_close = true;
+        return false;
+    }
+    Response resp{};
+    do_request(cmd, resp);
+    make_response(resp, conn->outgoing);
 
     buf_consume(conn->incoming, 4 + len);
     return true;
@@ -154,16 +198,31 @@ inline void handle_read(Conn* conn) {
     }
 }
 
-inline std::int32_t send_req(int fd, const std::uint8_t* text,
-                             std::size_t len) {
+inline std::int32_t send_req(int fd, const std::vector<std::string>& cmd) {
+    std::uint32_t len = 4; // account for the nstr
+    for (const std::string& s : cmd) {
+        len +=
+            (4 + s.size()); // account for 4 to store str_len then string itself
+    }
     if (len > K_MAX_MSG) {
         return -1;
     }
 
-    std::vector<uint8_t> wbuf;
-    buf_append(wbuf, (const uint8_t*)&len, 4);
-    buf_append(wbuf, text, len);
-    return write_all(fd, wbuf.data(), wbuf.size());
+    std::array<char, 4 + K_MAX_MSG> wbuf{};
+    std::memcpy(wbuf.data(), &len, 4);
+    std::uint32_t nstr = cmd.size();
+    std::memcpy(wbuf.data() + 4, &nstr, 4);
+
+    std::size_t cur = 8;
+    for (const std::string& s : cmd) {
+        std::uint32_t s_len = static_cast<std::uint32_t>(s.size());
+        std::memcpy(wbuf.data() + cur, &s_len, 4);
+        std::memcpy(wbuf.data() + cur + 4, s.data(), s.size());
+        cur += (4 + s.size());
+    }
+
+    return write_all(fd, reinterpret_cast<const std::uint8_t*>(wbuf.data()),
+                     4 + len); // 4 + len to account for the intial len
 }
 
 inline std::int32_t read_res(int fd) {
@@ -186,6 +245,10 @@ inline std::int32_t read_res(int fd) {
         msg("too long");
         return -1;
     }
+    if (len < 4) {
+        msg("too short");
+        return -1;
+    }
 
     // reply body
     rbuf.resize(4 + len);
@@ -194,10 +257,28 @@ inline std::int32_t read_res(int fd) {
         msg("read() error");
         return err;
     }
+    std::uint32_t response_code = 0;
+    std::memcpy(&response_code, rbuf.data() + 4, 4);
 
-    std::cout << "len:" << len << " data:"
-              << std::string_view(reinterpret_cast<const char*>(rbuf.data() + 4),
-                                  std::min<std::size_t>(len, 100))
+    if (response_code > 0) {
+        std::cout << "error status code: " << response_code << std::endl;
+        return response_code;
+    }
+
+    std::cout << "success! code: " << response_code << " len: " << len
+              << " data: "
+              << std::string_view(
+                     reinterpret_cast<const char*>(rbuf.data() + 4),
+                     std::min<std::size_t>(len, 100))
               << std::endl;
     return 0;
+}
+
+inline void make_response(const Response& resp,
+                          std::vector<std::uint8_t>& out) {
+    std::uint32_t resp_len = 4 + static_cast<std::uint32_t>(resp.data.size());
+    buf_append(out, reinterpret_cast<const std::uint8_t*>(&resp_len), 4);
+    buf_append(out, reinterpret_cast<const std::uint8_t*>(&resp.status), 4);
+    buf_append(out, reinterpret_cast<const std::uint8_t*>(resp.data.data()),
+               resp.data.size());
 }
