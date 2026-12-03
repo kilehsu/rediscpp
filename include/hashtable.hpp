@@ -3,6 +3,11 @@
 #include <cstdint>
 #include <cstdlib>
 
+// ptr must point to member in a live object of the given standard-layout type.
+#define container_of(ptr, type, member)                                        \
+    reinterpret_cast<type*>(reinterpret_cast<std::byte*>(ptr) -                \
+                            offsetof(type, member))
+
 constexpr std::size_t K_MAX_LOAD_FACTOR = 8;
 constexpr std::size_t K_REHASHING_WORK = 128;
 

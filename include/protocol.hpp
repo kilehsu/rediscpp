@@ -7,8 +7,9 @@
 #include <connection.hpp>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <hashtable.hpp>
 #include <logging.hpp>
-#include <map>
 #include <netinet/in.h>
 #include <parser.hpp>
 #include <string>
@@ -16,11 +17,18 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 inline constexpr std::size_t K_MAX_MSG = 4096;
 
-inline std::map<std::string, std::string> g_data;
+inline HMap db;
+
+struct Entry {
+    HNode node;
+    std::string key;
+    std::string val;
+};
 
 struct Response {
     std::uint32_t status = 0;
@@ -35,21 +43,63 @@ enum ResponseCode : std::uint32_t { // Optional: specify underlying type
     RES_NX = 2,  // key not found
 };
 
+inline bool entry_eq(HNode* lhs, HNode* rhs) {
+    const Entry* left = container_of(lhs, Entry, node);
+    const Entry* right = container_of(rhs, Entry, node);
+    return left->key == right->key;
+}
+
+inline void do_get(std::vector<std::string>& cmd, Response& out) {
+    Entry key;
+    key.key.swap(cmd[1]);
+    key.node.hcode = std::hash<std::string>{}(key.key);
+
+    HNode* node = hm_lookup(&db, &key.node, &entry_eq);
+    if (!node) {
+        out.status = RES_NX;
+        return;
+    }
+
+    const std::string& val = container_of(node, Entry, node)->val;
+    assert(val.size() <= K_MAX_MSG);
+    out.data.assign(val.begin(), val.end());
+}
+
+inline void do_set(std::vector<std::string>& cmd) {
+    Entry key{};
+    key.key.swap(cmd[1]);
+    key.node.hcode = std::hash<std::string>{}(key.key);
+
+    HNode* node = hm_lookup(&db, &key.node, &entry_eq);
+    if (node) {
+        container_of(node, Entry, node)->val.swap(cmd[2]);
+        return;
+    }
+
+    Entry* stored = new Entry{key.node, std::move(key.key), std::move(cmd[2])};
+    hm_insert(&db, &stored->node);
+}
+
+inline void do_erase(std::vector<std::string>& cmd) {
+    Entry key;
+    key.key.swap(cmd[1]);
+    key.node.hcode = std::hash<std::string>{}(key.key);
+
+    HNode* node = hm_delete(&db, &key.node, &entry_eq);
+    if (node) {
+        delete container_of(node, Entry, node);
+    }
+}
+
 inline void make_response(const Response& resp, std::vector<std::uint8_t>& out);
 
 inline void do_request(std::vector<std::string>& cmd, Response& out) {
     if (cmd.size() == 2 && cmd[0] == "get") {
-        auto it = g_data.find(cmd[1]);
-        if (it == g_data.end()) {
-            out.status = ResponseCode::RES_NX;
-            return;
-        }
-        const std::string& val = it->second;
-        out.data.assign(val.begin(), val.end());
+        do_get(cmd, out);
     } else if (cmd.size() == 3 && cmd[0] == "set") {
-        g_data[cmd[1]].swap(cmd[2]);
+        do_set(cmd);
     } else if (cmd.size() == 2 && cmd[0] == "del") {
-        g_data.erase(cmd[1]);
+        do_erase(cmd);
     } else {
         out.status = ResponseCode::RES_ERR;
     }
